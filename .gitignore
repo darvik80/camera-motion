@@ -1,0 +1,30 @@
+# Build directories
+build/
+cmake-build-*/
+CMakeFiles/
+
+# Conan
+conan_toolchain.cmake
+conan_config.cmake
+CMakeUserPresets.json
+conanbuildinfo.*
+conaninfo.txt
+graph_info.json
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# Compiled files
+*.o
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+
+# macOS
+.DS_Store

@@ -1,0 +1,57 @@
+# Motion detection and streaming configuration
+
+server:
+  # HTTP server settings
+  port: 8080
+  address: "0.0.0.0"
+  
+cameras:
+  # List of cameras
+  # Each camera has: id, device_id, resolution (width/height), and fps
+  - id: "default"
+    device_id: 0
+    width: 640
+    height: 480
+    fps: 30
+  # Example: Add more cameras as needed
+  # - id: "hd_camera"
+  #   device_id: 1
+  #   width: 1280
+  #   height: 720
+  #   fps: 30
+  
+stream:
+  # MJPEG stream quality (1-100)
+  jpeg_quality: 85
+  # Maximum number of concurrent clients
+  max_clients: 10
+
+motion_detection:
+  # Enable motion detection
+  enabled: true
+  # Number of frames for background model
+  history: 500
+  # Threshold for MOG2 algorithm (higher = less sensitive)
+  var_threshold: 16.0
+  # Detect shadows
+  detect_shadows: true
+  # Minimum contour area to detect motion (pixels)
+  min_area: 500
+  # Binary threshold for motion mask
+  threshold: 25.0
+  # Gaussian blur kernel size (must be odd number)
+  blur_size: 21
+
+recording:
+  # Enable video recording on motion
+  enabled: true
+  # Output directory for recordings
+  output_dir: "./recordings"
+  # Video codec (avc1 for H.264, MJPG for MJPEG)
+  codec: "avc1"
+  # Minimum recording duration in seconds
+  min_duration_seconds: 60
+  # Continue recording N seconds after last motion detected
+  post_motion_buffer_seconds: 5
+  # Filename prefix
+  filename_prefix: "motion_"
