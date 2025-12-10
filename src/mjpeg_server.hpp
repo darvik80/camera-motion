@@ -9,23 +9,35 @@
 #include <set>
 #include <mutex>
 #include <functional>
+#include <atomic>
 
 namespace beast = boost::beast;
 namespace http = beast::http;
 namespace net = boost::asio;
 using tcp = net::ip::tcp;
 
+// Forward declarations
+class HttpRouter;
+class RecordingManager;
+
+// Forward declaration
+class MjpegServer;
+
 /**
  * @brief Session for handling individual client connections
  */
 class MjpegSession : public std::enable_shared_from_this<MjpegSession> {
 public:
+    // Maximum buffer size to prevent memory issues (1MB)
+    static constexpr std::size_t MAX_BUFFER_SIZE = 1024 * 1024;
+
     /**
      * @brief Constructor
      * @param socket TCP socket
      * @param camera_id Camera identifier for this session
+     * @param server Pointer to parent server for API access
      */
-    MjpegSession(tcp::socket socket, const std::string& camera_id);
+    MjpegSession(tcp::socket socket, const std::string& camera_id, MjpegServer* server);
 
     /**
      * @brief Start the session
@@ -51,9 +63,10 @@ public:
 private:
     tcp::socket socket_;
     beast::flat_buffer buffer_;
-    bool is_active_;
+    std::atomic<bool> is_active_;
     std::string camera_id_;
     std::mutex write_mutex_;
+    MjpegServer* server_;
 
     /**
      * @brief Read HTTP request from client
@@ -72,7 +85,7 @@ private:
 };
 
 /**
- * @brief MJPEG streaming server using Boost.Beast
+ * @brief MJPEG streaming server with REST API support using Boost.Beast
  */
 class MjpegServer {
 public:
@@ -83,6 +96,18 @@ public:
      * @param max_clients Maximum number of concurrent clients
      */
     MjpegServer(const std::string& address, unsigned short port, int max_clients);
+
+    /**
+     * @brief Constructor with REST API support
+     * @param address Server bind address
+     * @param port Server port
+     * @param max_clients Maximum number of concurrent clients
+     * @param router HTTP router for REST API
+     * @param recording_manager Recording manager for API endpoints
+     */
+    MjpegServer(const std::string& address, unsigned short port, int max_clients,
+               std::shared_ptr<HttpRouter> router,
+               std::shared_ptr<RecordingManager> recording_manager);
 
     /**
      * @brief Destructor
@@ -112,6 +137,16 @@ public:
      */
     size_t getClientCount() const;
 
+    /**
+     * @brief Get HTTP router (for API access)
+     */
+    std::shared_ptr<HttpRouter> getRouter() const { return router_; }
+
+    /**
+     * @brief Get recording manager (for API access)
+     */
+    std::shared_ptr<RecordingManager> getRecordingManager() const { return recording_manager_; }
+
 private:
     net::io_context io_context_;
     tcp::acceptor acceptor_;
@@ -124,6 +159,10 @@ private:
     mutable std::mutex sessions_mutex_;
 
     std::thread server_thread_;
+
+    // REST API support
+    std::shared_ptr<HttpRouter> router_;
+    std::shared_ptr<RecordingManager> recording_manager_;
 
     /**
      * @brief Accept incoming connections

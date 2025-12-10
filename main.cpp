@@ -8,6 +8,9 @@
 #include "mjpeg_server.hpp"
 #include "motion_detector.hpp"
 #include "video_recorder.hpp"
+#include "http_router.hpp"
+#include "recording_manager.hpp"
+#include "api_handlers.hpp"
 
 // Global flag for graceful shutdown
 std::atomic<bool> running(true);
@@ -123,12 +126,41 @@ int main(int argc, char* argv[]) {
         std::cout << "Recording requires motion detection to be enabled." << std::endl;
     }
 
-    // Initialize MJPEG server
+    // Initialize REST API components
+    std::cout << "\nInitializing REST API..." << std::endl;
+
+    // Create RecordingManager
+    auto recording_manager = std::make_shared<RecordingManager>(recording_config.output_dir);
+
+    // Create HttpRouter
+    auto router = std::make_shared<HttpRouter>();
+
+    // Create and register API handlers
+    auto recordings_list_handler = std::make_shared<RecordingsListHandler>(recording_manager);
+    auto recording_info_handler = std::make_shared<RecordingInfoHandler>(recording_manager);
+    auto recording_stream_handler = std::make_shared<RecordingStreamHandler>(recording_manager);
+    auto recording_delete_handler = std::make_shared<RecordingDeleteHandler>(recording_manager);
+    auto recording_thumbnail_handler = std::make_shared<RecordingThumbnailHandler>(recording_manager);
+    auto status_handler = std::make_shared<StatusHandler>(recording_manager);
+
+    // Register API routes
+    router->addRoute(http::verb::get, "/api/recordings", recordings_list_handler);
+    router->addRoute(http::verb::get, "/api/recordings/{id}/info", recording_info_handler);
+    router->addRoute(http::verb::get, "/api/recordings/{id}", recording_stream_handler);
+    router->addRoute(http::verb::delete_, "/api/recordings/{id}", recording_delete_handler);
+    router->addRoute(http::verb::get, "/api/recordings/{id}/thumbnail", recording_thumbnail_handler);
+    router->addRoute(http::verb::get, "/api/status", status_handler);
+
+    std::cout << "REST API initialized with " << 6 << " endpoints" << std::endl;
+
+    // Initialize MJPEG server with REST API support
     std::cout << "\nInitializing MJPEG server..." << std::endl;
     MjpegServer server(
         server_config.address,
         server_config.port,
-        stream_config.max_clients
+        stream_config.max_clients,
+        router,
+        recording_manager
     );
 
     if (!server.start()) {
@@ -138,8 +170,10 @@ int main(int argc, char* argv[]) {
     }
 
     std::cout << "\nServer is running!" << std::endl;
-    std::cout << "Stream URL: http://" << server_config.address 
+    std::cout << "Stream URL: http://" << server_config.address
               << ":" << server_config.port << "/stream" << std::endl;
+    std::cout << "REST API URL: http://" << server_config.address
+              << ":" << server_config.port << "/api/" << std::endl;
     if (motion_config.enabled) {
         std::cout << "Motion detection: ENABLED" << std::endl;
     }

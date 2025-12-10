@@ -9,7 +9,7 @@ find_package(Boost 1.89.0 REQUIRED)
 #find_package(Boost REQUIRED COMPONENTS system thread log log_setup)
 find_package(OpenCV REQUIRED)
 find_package(yaml-cpp REQUIRED)
-
+find_package(nlohmann_json REQUIRED)
 
 # Platform-specific settings
 if(APPLE)
@@ -60,6 +60,7 @@ endif()
 find_package(Boost REQUIRED COMPONENTS system thread log log_setup)
 find_package(OpenCV REQUIRED)
 find_package(yaml-cpp REQUIRED)
+find_package(nlohmann_json REQUIRED)
 
 # Source files
 set(SOURCES
@@ -71,7 +72,9 @@ set(SOURCES
     src/logging.cpp
     src/motion_detector.cpp
     src/video_recorder.cpp
-    src/video_capture_factory.cpp
+    src/http_router.cpp
+    src/recording_manager.cpp
+    src/api_handlers.cpp
 )
 
 # Add libcamera support on Linux if available
@@ -88,8 +91,10 @@ set(HEADERS
     src/logging.hpp
     src/motion_detector.hpp
     src/video_recorder.hpp
-    src/video_capture.h
-    src/video_capture_factory.h
+
+    src/http_router.hpp
+    src/recording_manager.hpp
+    src/api_handlers.hpp
 )
 
 # Add libcamera header on Linux if available
@@ -113,6 +118,7 @@ target_link_libraries(motion PRIVATE
     Boost::log_setup
     ${OpenCV_LIBS}
     yaml-cpp::yaml-cpp
+    nlohmann_json::nlohmann_json
 )
 
 # Platform-specific compile definitions

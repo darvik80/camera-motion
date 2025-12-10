@@ -1,0 +1,445 @@
+openapi: 3.0.3
+info:
+  title: Motion Detection Recording API
+  description: |
+    REST API для системы детекции движения и записи видео.
+    
+    Этот API предоставляет доступ к записанным видеофайлам, их метаданным,
+    превью изображениям и управлению записями.
+    
+    ## Особенности
+    - Получение списка записей с пагинацией и сортировкой
+    - Стриминг видеофайлов
+    - Получение метаданных записей
+    - Генерация превью изображений
+    - Удаление записей
+    - Мониторинг статуса сервера
+    
+  version: 1.0.0
+  contact:
+    name: Motion Detection System
+    url: https://github.com/your-repo/motion-detection
+  license:
+    name: MIT
+    url: https://opensource.org/licenses/MIT
+
+servers:
+  - url: http://localhost:8080
+    description: Локальный сервер разработки
+  - url: http://192.168.1.100:8080
+    description: Локальная сеть
+
+paths:
+  /api/recordings:
+    get:
+      summary: Получить список записей
+      description: |
+        Возвращает список всех доступных видеозаписей с поддержкой
+        пагинации, сортировки и фильтрации.
+      parameters:
+        - name: limit
+          in: query
+          description: Максимальное количество записей для возврата
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: offset
+          in: query
+          description: Смещение для пагинации
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - name: sort
+          in: query
+          description: Поле для сортировки
+          required: false
+          schema:
+            type: string
+            enum: [created_at, size, duration, filename]
+            default: created_at
+        - name: order
+          in: query
+          description: Порядок сортировки
+          required: false
+          schema:
+            type: string
+            enum: [asc, desc]
+            default: desc
+        - name: from_date
+          in: query
+          description: Начальная дата фильтрации (ISO 8601)
+          required: false
+          schema:
+            type: string
+            format: date-time
+        - name: to_date
+          in: query
+          description: Конечная дата фильтрации (ISO 8601)
+          required: false
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '200':
+          description: Успешный ответ со списком записей
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingsList'
+        '400':
+          description: Неверные параметры запроса
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка сервера
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/recordings/{id}:
+    get:
+      summary: Стриминг видеозаписи
+      description: |
+        Возвращает видеофайл для стриминга или скачивания.
+        Поддерживает HTTP Range запросы для частичного контента.
+      parameters:
+        - name: id
+          in: path
+          description: Уникальный идентификатор записи
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9_-]+$'
+      responses:
+        '200':
+          description: Видеофайл
+          content:
+            video/mp4:
+              schema:
+                type: string
+                format: binary
+        '206':
+          description: Частичный контент (при Range запросе)
+          content:
+            video/mp4:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Запись не найдена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка сервера
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+    
+    delete:
+      summary: Удалить запись
+      description: |
+        Удаляет видеозапись и все связанные с ней файлы.
+        Операция необратима.
+      parameters:
+        - name: id
+          in: path
+          description: Уникальный идентификатор записи
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9_-]+$'
+      responses:
+        '200':
+          description: Запись успешно удалена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SuccessMessage'
+        '404':
+          description: Запись не найдена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Ошибка при удалении
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/recordings/{id}/info:
+    get:
+      summary: Получить метаданные записи
+      description: |
+        Возвращает подробную информацию о видеозаписи включая
+        размер файла, длительность, разрешение и другие метаданные.
+      parameters:
+        - name: id
+          in: path
+          description: Уникальный идентификатор записи
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9_-]+$'
+      responses:
+        '200':
+          description: Метаданные записи
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RecordingInfo'
+        '404':
+          description: Запись не найдена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Внутренняя ошибка сервера
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/recordings/{id}/thumbnail:
+    get:
+      summary: Получить превью изображение
+      description: |
+        Генерирует и возвращает превью изображение из видеозаписи.
+        Можно указать временную метку и размер изображения.
+      parameters:
+        - name: id
+          in: path
+          description: Уникальный идентификатор записи
+          required: true
+          schema:
+            type: string
+            pattern: '^[a-zA-Z0-9_-]+$'
+        - name: time
+          in: query
+          description: Временная метка в секундах (по умолчанию середина видео)
+          required: false
+          schema:
+            type: number
+            minimum: 0
+        - name: width
+          in: query
+          description: Ширина превью изображения
+          required: false
+          schema:
+            type: integer
+            minimum: 64
+            maximum: 1920
+            default: 320
+        - name: height
+          in: query
+          description: Высота превью изображения
+          required: false
+          schema:
+            type: integer
+            minimum: 64
+            maximum: 1080
+            default: 240
+      responses:
+        '200':
+          description: Превью изображение
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: Запись не найдена
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Ошибка генерации превью
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/status:
+    get:
+      summary: Получить статус сервера
+      description: |
+        Возвращает информацию о состоянии сервера, включая время работы,
+        количество записей и версию API.
+      responses:
+        '200':
+          description: Статус сервера
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServerStatus'
+        '500':
+          description: Внутренняя ошибка сервера
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+components:
+  schemas:
+    RecordingsList:
+      type: object
+      properties:
+        recordings:
+          type: array
+          items:
+            $ref: '#/components/schemas/RecordingInfo'
+        total:
+          type: integer
+          description: Общее количество записей
+          example: 150
+        limit:
+          type: integer
+          description: Лимит записей в ответе
+          example: 20
+        offset:
+          type: integer
+          description: Смещение
+          example: 0
+
+    RecordingInfo:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Уникальный идентификатор записи
+          example: "motion_20231210_143022_001"
+        filename:
+          type: string
+          description: Имя файла
+          example: "motion_20231210_143022_001.mp4"
+        created_at:
+          type: string
+          format: date-time
+          description: Время создания записи (ISO 8601)
+          example: "2023-12-10T14:30:22.123Z"
+        size:
+          type: integer
+          description: Размер файла в байтах
+          example: 15728640
+        duration:
+          type: number
+          description: Длительность видео в секундах
+          example: 62.5
+        resolution:
+          type: object
+          properties:
+            width:
+              type: integer
+              description: Ширина видео в пикселях
+              example: 1920
+            height:
+              type: integer
+              description: Высота видео в пикселях
+              example: 1080
+        fps:
+          type: number
+          description: Частота кадров
+          example: 30.0
+        codec:
+          type: string
+          description: Видеокодек
+          example: "H.264"
+
+    ServerStatus:
+      type: object
+      properties:
+        status:
+          type: string
+          description: Статус сервера
+          example: "running"
+        uptime_seconds:
+          type: integer
+          description: Время работы сервера в секундах
+          example: 3600
+        total_recordings:
+          type: integer
+          description: Общее количество записей
+          example: 150
+        version:
+          type: string
+          description: Версия сервера
+          example: "1.0.0"
+        api_version:
+          type: string
+          description: Версия API
+          example: "v1"
+
+    SuccessMessage:
+      type: object
+      properties:
+        success:
+          type: boolean
+          description: Статус успешности операции
+          example: true
+        message:
+          type: string
+          description: Сообщение об успешном выполнении
+          example: "Recording deleted successfully"
+
+    Error:
+      type: object
+      properties:
+        success:
+          type: boolean
+          description: Статус успешности операции
+          example: false
+        error:
+          type: string
+          description: Описание ошибки
+          example: "Recording not found"
+
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: |
+        API ключ для аутентификации (опционально, если включена аутентификация)
+
+# Примеры использования
+examples:
+  GetRecordingsList:
+    summary: Получить последние 10 записей
+    value:
+      recordings:
+        - id: "motion_20231210_143022_001"
+          filename: "motion_20231210_143022_001.mp4"
+          created_at: "2023-12-10T14:30:22.123Z"
+          size: 15728640
+          duration: 62.5
+          resolution:
+            width: 1920
+            height: 1080
+          fps: 30.0
+          codec: "H.264"
+      total: 150
+      limit: 10
+      offset: 0
+
+  ServerStatusExample:
+    summary: Пример статуса сервера
+    value:
+      status: "running"
+      uptime_seconds: 3600
+      total_recordings: 150
+      version: "1.0.0"
+      api_version: "v1"

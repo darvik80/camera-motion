@@ -1,11 +1,13 @@
 #include "mjpeg_server.hpp"
+#include "http_router.hpp"
+#include "recording_manager.hpp"
 #include "logging.hpp"
 #include <sstream>
 
 // ==================== MjpegSession Implementation ====================
 
-MjpegSession::MjpegSession(tcp::socket socket, const std::string& camera_id)
-    : socket_(std::move(socket)), camera_id_(camera_id), is_active_(true) {
+MjpegSession::MjpegSession(tcp::socket socket, const std::string& camera_id, MjpegServer* server)
+    : socket_(std::move(socket)), buffer_(), is_active_(true), camera_id_(camera_id), server_(server) {
 }
 
 void MjpegSession::start() {
@@ -15,9 +17,12 @@ void MjpegSession::start() {
 void MjpegSession::doRead() {
     auto self = shared_from_this();
 
-    // Create a request parser
+    // Create a request parser as shared_ptr to ensure proper lifetime
     auto req = std::make_shared<http::request<http::string_body>>();
-    
+
+    // Clear buffer before reading new request to prevent data contamination
+    buffer_.consume(buffer_.size());
+
     // Read the HTTP request
     http::async_read(
         socket_,
@@ -25,6 +30,11 @@ void MjpegSession::doRead() {
         *req,
         [this, self, req](beast::error_code ec, std::size_t bytes_transferred) {
             boost::ignore_unused(bytes_transferred);
+
+            // Check if session is still active before processing
+            if (!is_active_) {
+                return;
+            }
 
             if (ec) {
                 handleError(ec, "read");
@@ -34,7 +44,99 @@ void MjpegSession::doRead() {
             // Parse URL to extract camera_id if specified
             std::string target = std::string(req->target());
 
-            if (target == "/" || target == "/stream") {
+            // Check if this is an API request
+            if (server_ && target.find("/api/") == 0) {
+                // Handle REST API request - get router once and keep reference
+                auto router = server_->getRouter();
+                if (router) {
+                    try {
+                        LOG_INFO("Processing API request: ", target);
+                        auto response = router->route(*req);
+
+                        // Handle variant response (string_body or file_body) using std::visit
+                        std::visit([this, self](auto&& res) {
+                            using ResponseType = std::decay_t<decltype(res)>;
+
+                            // Create shared_ptr for response to ensure proper lifetime
+                            auto res_ptr = std::make_shared<ResponseType>(std::move(res));
+
+                            // Protect socket write operation with mutex
+                            std::lock_guard<std::mutex> lock(write_mutex_);
+                            http::async_write(
+                                socket_,
+                                *res_ptr,
+                                [this, self, res_ptr](beast::error_code ec, std::size_t) {
+                                    // Check if session is still active
+                                    if (!is_active_) {
+                                        return;
+                                    }
+
+                                    if (ec) {
+                                        handleError(ec, "write");
+                                    }
+                                    is_active_ = false;
+                                }
+                            );
+                        }, response);
+                    } catch (const std::exception& e) {
+                        LOG_ERROR("API request error for ", target, ": ", e.what());
+
+                        // Send 500 Internal Server Error
+                        auto error_res = std::make_shared<http::response<http::string_body>>(
+                            http::status::internal_server_error, req->version());
+                        error_res->set(http::field::server, "Motion MJPEG Server");
+                        error_res->set(http::field::content_type, "application/json");
+                        error_res->body() = R"({"success": false, "error": "Internal server error"})";
+                        error_res->prepare_payload();
+
+                        // Protect socket write operation with mutex
+                        std::lock_guard<std::mutex> lock(write_mutex_);
+                        http::async_write(
+                            socket_,
+                            *error_res,
+                            [this, self, error_res](beast::error_code ec, std::size_t) {
+                                // Check if session is still active
+                                if (!is_active_) {
+                                    return;
+                                }
+
+                                if (ec) {
+                                    handleError(ec, "write");
+                                }
+                                is_active_ = false;
+                            }
+                        );
+                    }
+                } else {
+                    LOG_ERROR("Router is null, cannot handle API request: ", target);
+
+                    // Send 503 Service Unavailable
+                    auto error_res = std::make_shared<http::response<http::string_body>>(
+                        http::status::service_unavailable, req->version());
+                    error_res->set(http::field::server, "Motion MJPEG Server");
+                    error_res->set(http::field::content_type, "application/json");
+                    error_res->body() = R"({"success": false, "error": "API service unavailable"})";
+                    error_res->prepare_payload();
+
+                    // Protect socket write operation with mutex
+                    std::lock_guard<std::mutex> lock(write_mutex_);
+                    http::async_write(
+                        socket_,
+                        *error_res,
+                        [this, self, error_res](beast::error_code ec, std::size_t) {
+                            // Check if session is still active
+                            if (!is_active_) {
+                                return;
+                            }
+
+                            if (ec) {
+                                handleError(ec, "write");
+                            }
+                            is_active_ = false;
+                        }
+                    );
+                }
+            } else if (target == "/" || target == "/stream") {
                 // Use default camera (already set in constructor)
                 sendHeaders();
             } else if (target.find("/stream/") == 0) {
@@ -44,16 +146,24 @@ void MjpegSession::doRead() {
                 sendHeaders();
             } else {
                 // Send 404 for unknown paths
-                http::response<http::string_body> res{http::status::not_found, req->version()};
-                res.set(http::field::server, "Motion MJPEG Server");
-                res.set(http::field::content_type, "text/plain");
-                res.body() = "Not Found";
-                res.prepare_payload();
+                auto res = std::make_shared<http::response<http::string_body>>(
+                    http::status::not_found, req->version());
+                res->set(http::field::server, "Motion MJPEG Server");
+                res->set(http::field::content_type, "text/plain");
+                res->body() = "Not Found";
+                res->prepare_payload();
 
+                // Protect socket write operation with mutex
+                std::lock_guard<std::mutex> lock(write_mutex_);
                 http::async_write(
                     socket_,
-                    res,
-                    [this, self](beast::error_code ec, std::size_t) {
+                    *res,
+                    [this, self, res](beast::error_code ec, std::size_t) {
+                        // Check if session is still active
+                        if (!is_active_) {
+                            return;
+                        }
+
                         if (ec) {
                             handleError(ec, "write");
                         }
@@ -80,11 +190,18 @@ void MjpegSession::sendHeaders() {
     auto header_data = std::make_shared<std::string>(headers.str());
     auto self = shared_from_this();
 
+    // Protect socket write operation with mutex
+    std::lock_guard<std::mutex> lock(write_mutex_);
     net::async_write(
         socket_,
         net::buffer(*header_data),
         [this, self, header_data](beast::error_code ec, std::size_t bytes_transferred) {
             boost::ignore_unused(bytes_transferred);
+
+            // Check if session is still active
+            if (!is_active_) {
+                return;
+            }
 
             if (ec) {
                 handleError(ec, "send_headers");
@@ -119,6 +236,11 @@ void MjpegSession::sendFrame(const std::vector<uint8_t>& jpeg_data) {
         socket_,
         net::buffer(*header_str),
         [this, self, header_str, jpeg_buffer](beast::error_code ec, std::size_t) {
+            // Check if session is still active
+            if (!is_active_) {
+                return;
+            }
+
             if (ec) {
                 handleError(ec, "send_frame_header");
                 return;
@@ -129,6 +251,11 @@ void MjpegSession::sendFrame(const std::vector<uint8_t>& jpeg_data) {
                 socket_,
                 net::buffer(*jpeg_buffer),
                 [this, self, jpeg_buffer](beast::error_code ec, std::size_t) {
+                    // Check if session is still active
+                    if (!is_active_) {
+                        return;
+                    }
+
                     if (ec) {
                         handleError(ec, "send_frame_data");
                         return;
@@ -140,6 +267,11 @@ void MjpegSession::sendFrame(const std::vector<uint8_t>& jpeg_data) {
                         socket_,
                         net::buffer(*newline),
                         [this, self, newline](beast::error_code ec, std::size_t) {
+                            // Check if session is still active
+                            if (!is_active_) {
+                                return;
+                            }
+
                             if (ec) {
                                 handleError(ec, "send_frame_newline");
                             }
@@ -152,12 +284,25 @@ void MjpegSession::sendFrame(const std::vector<uint8_t>& jpeg_data) {
 }
 
 void MjpegSession::handleError(beast::error_code ec, const char* what) {
-    if (ec != net::error::operation_aborted && 
-        ec != beast::error::timeout &&
-        ec != net::error::eof) {
+    // Atomically update is_active_ flag
+    bool expected = true;
+    if (!is_active_.compare_exchange_strong(expected, false)) {
+        // Already inactive, nothing to do
+        return;
+    }
+
+    // Handle Broken pipe as informational - client disconnected gracefully
+    if (ec == boost::system::errc::broken_pipe) {
+        LOG_INFO("Client disconnected during ", what);
+    } else if (ec != net::error::operation_aborted &&
+               ec != beast::error::timeout &&
+               ec != net::error::eof) {
         LOG_ERROR("Session error (", what, "): ", ec.message());
     }
-    is_active_ = false;
+
+    // Close socket to ensure clean shutdown
+    beast::error_code shutdown_ec;
+    socket_.shutdown(tcp::socket::shutdown_both, shutdown_ec);
 }
 
 // ==================== MjpegServer Implementation ====================
@@ -167,7 +312,21 @@ MjpegServer::MjpegServer(const std::string& address, unsigned short port, int ma
       address_(address),
       port_(port),
       max_clients_(max_clients),
-      is_running_(false) {
+      is_running_(false),
+      router_(nullptr),
+      recording_manager_(nullptr) {
+}
+
+MjpegServer::MjpegServer(const std::string& address, unsigned short port, int max_clients,
+                        std::shared_ptr<HttpRouter> router,
+                        std::shared_ptr<RecordingManager> recording_manager)
+    : acceptor_(io_context_),
+      address_(address),
+      port_(port),
+      max_clients_(max_clients),
+      is_running_(false),
+      router_(router),
+      recording_manager_(recording_manager) {
 }
 
 MjpegServer::~MjpegServer() {
@@ -249,7 +408,7 @@ void MjpegServer::doAccept() {
                 } else {
                     // Create and start a new session with default camera
                     // Camera ID can be updated when request is read
-                    auto session = std::make_shared<MjpegSession>(std::move(socket), "default");
+                    auto session = std::make_shared<MjpegSession>(std::move(socket), "default", this);
                     addSession(session);
                     session->start();
 
@@ -274,7 +433,7 @@ void MjpegServer::addSession(std::shared_ptr<MjpegSession> session) {
 
 void MjpegServer::cleanupSessions() {
     std::lock_guard<std::mutex> lock(sessions_mutex_);
-    
+
     auto it = sessions_.begin();
     while (it != sessions_.end()) {
         if (!(*it)->isActive()) {
