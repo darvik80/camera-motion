@@ -1,8 +1,9 @@
 #include "api_handlers.hpp"
-#include "logging.hpp"
+#include "core/logging.hpp"
 #include <sstream>
 #include <iomanip>
 #include <regex>
+#include <filesystem>
 
 using json = nlohmann::json;
 
@@ -45,6 +46,26 @@ http::response<http::string_body> ApiHandler::createFileResponse(
 http::response<http::file_body> ApiHandler::createFileStreamResponse(
     const std::string& filepath, const std::string& content_type) {
 
+    // Check if file exists and get its size using std::filesystem
+    std::error_code fs_ec;
+    if (!std::filesystem::exists(filepath, fs_ec)) {
+        http::response<http::file_body> error_res{http::status::not_found, 11};
+        error_res.set(http::field::content_type, "application/json");
+        error_res.content_length(0);
+        LOG_ERROR("File not found: ", filepath);
+        return error_res;
+    }
+
+    // Get actual file size from filesystem
+    auto file_size = std::filesystem::file_size(filepath, fs_ec);
+    if (fs_ec) {
+        http::response<http::file_body> error_res{http::status::internal_server_error, 11};
+        error_res.set(http::field::content_type, "application/json");
+        error_res.content_length(0);
+        LOG_ERROR("Failed to get file size: ", filepath, " error: ", fs_ec.message());
+        return error_res;
+    }
+
     // Create response
     http::response<http::file_body> res{http::status::ok, 11};
     res.set(http::field::content_type, content_type);
@@ -54,26 +75,28 @@ http::response<http::file_body> ApiHandler::createFileStreamResponse(
     res.body().open(filepath.c_str(), boost::beast::file_mode::scan, ec);
 
     if (ec) {
-        // File open failed - need to return error, but we can't return string_body here
-        // Create an empty file_body response with error status
+        // File open failed - set appropriate error status
         res.result(http::status::not_found);
+        // Note: We can't change the body type, so we'll send an empty file_body with error status
         res.set(http::field::content_type, "application/json");
-        res.body().close();
+        res.content_length(0);
+        LOG_ERROR("Failed to open file: ", filepath, " error: ", ec.message());
         return res;
     }
 
-    // Set content length from file size
-    auto const size = res.body().size();
-    res.content_length(size);
+    // Set content length from body size (what Beast actually sees)
+    // This is more reliable than filesystem size
+    auto body_size = res.body().size();
+    res.content_length(body_size);
 
-    LOG_INFO("Streaming file: ", filepath, " size: ", size, " bytes");
+    LOG_INFO("Streaming file: ", filepath, " size: ", body_size, " bytes (filesystem: ", file_size, " bytes)");
 
     return res;
 }
 
 http::response<http::string_body> ApiHandler::createBinaryResponse(
     const std::vector<uint8_t>& data, const std::string& content_type) {
-    
+
     if (data.empty()) {
         json error_json = {
             {"success", false},
@@ -81,39 +104,39 @@ http::response<http::string_body> ApiHandler::createBinaryResponse(
         };
         return createJsonResponse(http::status::not_found, error_json);
     }
-    
+
     http::response<http::string_body> res{http::status::ok, 11};
     res.set(http::field::content_type, content_type);
     res.body() = std::string(data.begin(), data.end());
     res.prepare_payload();
-    
+
     return res;
 }
 
 std::map<std::string, std::string> ApiHandler::parseQueryParams(const std::string& target) {
     std::map<std::string, std::string> params;
-    
+
     size_t query_pos = target.find('?');
     if (query_pos == std::string::npos) {
         return params;
     }
-    
+
     std::string query = target.substr(query_pos + 1);
     std::regex param_regex(R"(([^&=]+)=([^&]*))");
     std::sregex_iterator iter(query.begin(), query.end(), param_regex);
     std::sregex_iterator end;
-    
+
     for (auto it = iter; it != end; ++it) {
         std::string key = it->str(1);
         std::string value = it->str(2);
-        
+
         // URL decode (simplified)
         std::regex plus_regex(R"(\+)");
         value = std::regex_replace(value, plus_regex, " ");
-        
+
         params[key] = value;
     }
-    
+
     return params;
 }
 
@@ -137,11 +160,11 @@ std::string ApiHandler::timeToIso8601(const std::chrono::system_clock::time_poin
     auto time_t = std::chrono::system_clock::to_time_t(time_point);
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
         time_point.time_since_epoch()) % 1000;
-    
+
     std::ostringstream oss;
     oss << std::put_time(std::gmtime(&time_t), "%Y-%m-%dT%H:%M:%S");
     oss << '.' << std::setfill('0') << std::setw(3) << ms.count() << 'Z';
-    
+
     return oss.str();
 }
 

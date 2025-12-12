@@ -3,14 +3,14 @@
 #include <atomic>
 #include <thread>
 #include <chrono>
-#include "config_manager.hpp"
-#include "camera_capture.hpp"
-#include "mjpeg_server.hpp"
-#include "motion_detector.hpp"
-#include "video_recorder.hpp"
-#include "http_router.hpp"
-#include "recording_manager.hpp"
-#include "api_handlers.hpp"
+#include "core/config_manager.hpp"
+#include "camera/camera_capture.hpp"
+#include "streaming/mjpeg_server.hpp"
+#include "motion/motion_detector.hpp"
+#include "recording/video_recorder.hpp"
+#include "api/http_router.hpp"
+#include "recording/recording_manager.hpp"
+#include "api/api_handlers.hpp"
 
 // Global flag for graceful shutdown
 std::atomic<bool> running(true);

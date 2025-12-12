@@ -1,22 +1,32 @@
 #include "recording_manager.hpp"
-#include "logging.hpp"
+#include "recording_database.hpp"
+#include "core/logging.hpp"
 #include <algorithm>
 #include <regex>
 #include <iomanip>
 #include <sstream>
 
 RecordingManager::RecordingManager(const std::string& recordings_dir)
-    : recordings_dir_(recordings_dir) {
-    
+    : recordings_dir_(recordings_dir),
+      database_(std::make_unique<RecordingDatabase>(recordings_dir_ + "/recordings.db")) {
+
     // Ensure recordings directory exists
     if (!fs::exists(recordings_dir_)) {
         fs::create_directories(recordings_dir_);
         LOG_INFO("Created recordings directory: ", recordings_dir_);
     }
-    
+
+    // Initialize database
+    if (!database_->initialize()) {
+        LOG_ERROR("Failed to initialize recording database, using fallback cache");
+        database_.reset(); // Disable database, use cache as fallback
+    }
+
     // Initial scan
     scanRecordings();
 }
+
+RecordingManager::~RecordingManager() = default;
 
 std::vector<RecordingInfo> RecordingManager::getRecordings(const RecordingQuery& query) {
     std::lock_guard<std::mutex> lock(cache_mutex_);
@@ -24,7 +34,17 @@ std::vector<RecordingInfo> RecordingManager::getRecordings(const RecordingQuery&
     if (needsRefresh()) {
         scanRecordings();
     }
-    
+
+    // Try to get from database first
+    if (database_) {
+        try {
+            return database_->getRecordings(query);
+        } catch (const std::exception& e) {
+            LOG_WARNING("Failed to get recordings from database, using cache: ", e.what());
+        }
+    }
+
+    // Fallback to cache
     auto recordings = recordings_cache_;
     sortRecordings(recordings, query);
     return applyPagination(recordings, query);
@@ -36,16 +56,26 @@ std::unique_ptr<RecordingInfo> RecordingManager::getRecording(const std::string&
     if (needsRefresh()) {
         scanRecordings();
     }
-    
+
+    // Try to get from database first
+    if (database_) {
+        try {
+            return database_->getRecording(recording_id);
+        } catch (const std::exception& e) {
+            LOG_WARNING("Failed to get recording from database, using cache: ", e.what());
+        }
+    }
+
+    // Fallback to cache
     auto it = std::find_if(recordings_cache_.begin(), recordings_cache_.end(),
         [&recording_id](const RecordingInfo& info) {
             return info.id == recording_id;
         });
-    
+
     if (it != recordings_cache_.end()) {
         return std::make_unique<RecordingInfo>(*it);
     }
-    
+
     return nullptr;
 }
 
@@ -54,10 +84,17 @@ bool RecordingManager::deleteRecording(const std::string& recording_id) {
     if (filepath.empty()) {
         return false;
     }
-    
+
     try {
         if (fs::remove(filepath)) {
             LOG_INFO("Deleted recording: ", recording_id);
+
+            // Remove from database
+            if (database_) {
+                if (!database_->deleteRecording(recording_id)) {
+                    LOG_WARNING("Failed to delete recording from database: ", recording_id);
+                }
+            }
 
             // Remove from cache with lock protection
             std::lock_guard<std::mutex> lock(cache_mutex_);
@@ -73,7 +110,7 @@ bool RecordingManager::deleteRecording(const std::string& recording_id) {
     } catch (const std::exception& e) {
         LOG_ERROR("Failed to delete recording ", recording_id, ": ", e.what());
     }
-    
+
     return false;
 }
 
@@ -93,19 +130,19 @@ std::vector<uint8_t> RecordingManager::generateThumbnail(const std::string& reco
     if (filepath.empty()) {
         return {};
     }
-    
+
     try {
         cv::VideoCapture cap(filepath);
         if (!cap.isOpened()) {
             LOG_ERROR("Failed to open video for thumbnail: ", filepath);
             return {};
         }
-        
+
         // Seek to specified time
         double fps = cap.get(cv::CAP_PROP_FPS);
         int frame_number = static_cast<int>(time_seconds * fps);
         cap.set(cv::CAP_PROP_POS_FRAMES, frame_number);
-        
+
         cv::Mat frame;
         if (!cap.read(frame) || frame.empty()) {
             // If seeking fails, try to get first frame
@@ -115,11 +152,11 @@ std::vector<uint8_t> RecordingManager::generateThumbnail(const std::string& reco
                 return {};
             }
         }
-        
+
         // Resize frame
         cv::Mat thumbnail;
         cv::resize(frame, thumbnail, cv::Size(width, height));
-        
+
         // Encode to JPEG
         std::vector<uint8_t> buffer;
         std::vector<int> params = {cv::IMWRITE_JPEG_QUALITY, 85};
@@ -127,9 +164,9 @@ std::vector<uint8_t> RecordingManager::generateThumbnail(const std::string& reco
             LOG_ERROR("Failed to encode thumbnail to JPEG");
             return {};
         }
-        
+
         return buffer;
-        
+
     } catch (const std::exception& e) {
         LOG_ERROR("Exception generating thumbnail: ", e.what());
         return {};
@@ -137,6 +174,16 @@ std::vector<uint8_t> RecordingManager::generateThumbnail(const std::string& reco
 }
 
 bool RecordingManager::recordingExists(const std::string& recording_id) {
+    // Try database first
+    if (database_) {
+        try {
+            return database_->recordingExists(recording_id);
+        } catch (const std::exception& e) {
+            LOG_WARNING("Failed to check recording existence in database: ", e.what());
+        }
+    }
+
+    // Fallback to cache
     return getRecording(recording_id) != nullptr;
 }
 
@@ -146,6 +193,17 @@ size_t RecordingManager::getTotalCount() {
     if (needsRefresh()) {
         scanRecordings();
     }
+
+    // Try to get from database first
+    if (database_) {
+        try {
+            return database_->getTotalCount();
+        } catch (const std::exception& e) {
+            LOG_WARNING("Failed to get count from database, using cache: ", e.what());
+        }
+    }
+
+    // Fallback to cache
     return recordings_cache_.size();
 }
 
@@ -156,21 +214,29 @@ void RecordingManager::refresh() {
 
 void RecordingManager::scanRecordings() {
     recordings_cache_.clear();
-    
+
     try {
         if (!fs::exists(recordings_dir_)) {
             LOG_WARNING("Recordings directory does not exist: ", recordings_dir_);
             return;
         }
-        
+
         for (const auto& entry : fs::directory_iterator(recordings_dir_)) {
             if (entry.is_regular_file()) {
                 auto ext = entry.path().extension().string();
                 std::transform(ext.begin(), ext.end(), ext.begin(), ::tolower);
-                
+
                 if (ext == ".mp4" || ext == ".avi" || ext == ".mov") {
                     try {
                         auto info = extractMetadata(entry.path());
+
+                        // Add to database
+                        if (database_) {
+                            if (!database_->upsertRecording(info)) {
+                                LOG_WARNING("Failed to add recording to database: ", info.id);
+                            }
+                        }
+
                         recordings_cache_.push_back(info);
                     } catch (const std::exception& e) {
                         LOG_WARNING("Failed to extract metadata from ", 
@@ -197,53 +263,55 @@ RecordingInfo RecordingManager::extractMetadata(const fs::path& filepath) {
     // Get file size
     info.size_bytes = fs::file_size(filepath);
     
+    // Check if file is currently being written (modified within last 5 seconds)
+    auto last_write_time = fs::last_write_time(filepath);
+    auto now = fs::file_time_type::clock::now();
+    auto time_since_write = std::chrono::duration_cast<std::chrono::seconds>(
+        now - last_write_time
+    );
+
+    if (time_since_write.count() < 5) {
+        // File is likely still being written, skip it
+        throw std::runtime_error("File is currently being written");
+    }
+
     // Parse timestamp from filename
     info.created_at = parseTimestamp(info.filename);
-    
+
     // Extract video metadata using OpenCV
-    try {
-        cv::VideoCapture cap(filepath.string());
-        if (cap.isOpened()) {
-            info.width = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
-            info.height = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
-            info.fps = cap.get(cv::CAP_PROP_FPS);
-            
-            int frame_count = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT));
-            if (info.fps > 0) {
-                info.duration_seconds = frame_count / info.fps;
-            } else {
-                info.duration_seconds = 0.0;
-            }
-            
-            // Try to determine codec (simplified)
-            int fourcc = static_cast<int>(cap.get(cv::CAP_PROP_FOURCC));
-            if (fourcc != 0) {
-                char codec_chars[5] = {0};
-                codec_chars[0] = fourcc & 0xFF;
-                codec_chars[1] = (fourcc >> 8) & 0xFF;
-                codec_chars[2] = (fourcc >> 16) & 0xFF;
-                codec_chars[3] = (fourcc >> 24) & 0xFF;
-                info.codec = std::string(codec_chars);
-            } else {
-                info.codec = "unknown";
-            }
-        } else {
-            LOG_WARNING("Could not open video file for metadata: ", filepath.string());
-            // Set default values
-            info.width = 0;
-            info.height = 0;
-            info.fps = 0.0;
-            info.duration_seconds = 0.0;
-            info.codec = "unknown";
-        }
-    } catch (const std::exception& e) {
-        LOG_WARNING("Exception extracting video metadata: ", e.what());
-        // Set default values
-        info.width = 0;
-        info.height = 0;
-        info.fps = 0.0;
+    cv::VideoCapture cap(filepath.string());
+    if (!cap.isOpened()) {
+        throw std::runtime_error("Could not open video file for metadata extraction");
+    }
+
+    info.width = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_WIDTH));
+    info.height = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_HEIGHT));
+    info.fps = cap.get(cv::CAP_PROP_FPS);
+
+    // Validate essential metadata
+    if (info.width == 0 || info.height == 0 || info.fps == 0) {
+        throw std::runtime_error("Invalid video metadata: missing resolution or fps");
+    }
+
+    int frame_count = static_cast<int>(cap.get(cv::CAP_PROP_FRAME_COUNT));
+    if (info.fps > 0) {
+        info.duration_seconds = frame_count / info.fps;
+    } else {
         info.duration_seconds = 0.0;
-        info.codec = "unknown";
+    }
+
+    // Try to determine codec
+    int fourcc = static_cast<int>(cap.get(cv::CAP_PROP_FOURCC));
+    if (fourcc != 0) {
+        char codec_chars[5] = {0};
+        codec_chars[0] = fourcc & 0xFF;
+        codec_chars[1] = (fourcc >> 8) & 0xFF;
+        codec_chars[2] = (fourcc >> 16) & 0xFF;
+        codec_chars[3] = (fourcc >> 24) & 0xFF;
+        info.codec = std::string(codec_chars);
+    } else {
+        // No codec information available - file might be corrupted
+        throw std::runtime_error("No codec information available");
     }
     
     return info;

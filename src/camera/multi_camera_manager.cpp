@@ -1,5 +1,5 @@
 #include "multi_camera_manager.hpp"
-#include "logging.hpp"
+#include "core/logging.hpp"
 
 MultiCameraManager::~MultiCameraManager() {
     stopAll();

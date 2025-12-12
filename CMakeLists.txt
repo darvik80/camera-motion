@@ -4,13 +4,6 @@ project(motion)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Boost 1.89.0 REQUIRED)
-# Find packages (same for all platforms when using Conan)
-#find_package(Boost REQUIRED COMPONENTS system thread log log_setup)
-find_package(OpenCV REQUIRED)
-find_package(yaml-cpp REQUIRED)
-find_package(nlohmann_json REQUIRED)
-
 # Platform-specific settings
 if(APPLE)
     find_library(AVFOUNDATION_FRAMEWORK AVFoundation)
@@ -61,45 +54,66 @@ find_package(Boost REQUIRED COMPONENTS system thread log log_setup)
 find_package(OpenCV REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(nlohmann_json REQUIRED)
+find_package(sqlite3 REQUIRED)
 
-# Source files
+# Source files - organized by module
 set(SOURCES
     main.cpp
-    src/mjpeg_server.cpp
-    src/camera_capture.cpp
-    src/multi_camera_manager.cpp
-    src/config_manager.cpp
-    src/logging.cpp
-    src/motion_detector.cpp
-    src/video_recorder.cpp
-    src/http_router.cpp
-    src/recording_manager.cpp
-    src/api_handlers.cpp
+    # Core
+    src/core/config_manager.cpp
+    src/core/logging.cpp
+    # Camera
+    src/camera/camera_capture.cpp
+    src/camera/multi_camera_manager.cpp
+    # Motion detection
+    src/motion/motion_detector.cpp
+    # Recording
+    src/recording/video_recorder.cpp
+    src/recording/recording_manager.cpp
+    src/recording/recording_database.cpp
+    # API
+    src/api/http_router.cpp
+    src/api/api_handlers.cpp
+    # Streaming
+    src/streaming/mjpeg_server.cpp
+    src/streaming/http_client_handler.cpp
+    src/streaming/mjpeg_streamer.cpp
+    src/streaming/connection_manager.cpp
+    src/streaming/frame_broadcaster.cpp
 )
 
 # Add libcamera support on Linux if available
 if(UNIX AND NOT APPLE AND HAVE_LIBCAMERA)
-    list(APPEND SOURCES src/libcamera_capture.cpp)
+    list(APPEND SOURCES src/camera/libcamera_capture.cpp)
 endif()
 
-# Headers
+# Headers - organized by module
 set(HEADERS
-    src/mjpeg_server.hpp
-    src/camera_capture.hpp
-    src/multi_camera_manager.hpp
-    src/config_manager.hpp
-    src/logging.hpp
-    src/motion_detector.hpp
-    src/video_recorder.hpp
-
-    src/http_router.hpp
-    src/recording_manager.hpp
-    src/api_handlers.hpp
+    # Core
+    src/core/config_manager.hpp
+    src/core/logging.hpp
+    # Camera
+    src/camera/camera_capture.hpp
+    src/camera/multi_camera_manager.hpp
+    # Motion detection
+    src/motion/motion_detector.hpp
+    # Recording
+    src/recording/video_recorder.hpp
+    src/recording/recording_manager.hpp
+    # API
+    src/api/http_router.hpp
+    src/api/api_handlers.hpp
+    # Streaming
+    src/streaming/mjpeg_server.hpp
+    src/streaming/http_client_handler.hpp
+    src/streaming/mjpeg_streamer.hpp
+    src/streaming/connection_manager.hpp
+    src/streaming/frame_broadcaster.hpp
 )
 
 # Add libcamera header on Linux if available
 if(UNIX AND NOT APPLE AND HAVE_LIBCAMERA)
-    list(APPEND HEADERS src/libcamera_capture.hpp)
+    list(APPEND HEADERS src/camera/libcamera_capture.hpp)
 endif()
 
 # Add executable
@@ -119,6 +133,7 @@ target_link_libraries(motion PRIVATE
     ${OpenCV_LIBS}
     yaml-cpp::yaml-cpp
     nlohmann_json::nlohmann_json
+    SQLite::SQLite3
 )
 
 # Platform-specific compile definitions

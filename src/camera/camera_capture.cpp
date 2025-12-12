@@ -1,5 +1,5 @@
 #include "camera_capture.hpp"
-#include "logging.hpp"
+#include "core/logging.hpp"
 #include <thread>
 #include <chrono>
 

@@ -2,7 +2,7 @@
 #define API_HANDLERS_HPP
 
 #include "http_router.hpp"
-#include "recording_manager.hpp"
+#include "recording/recording_manager.hpp"
 #include <nlohmann/json.hpp>
 #include <boost/beast/http.hpp>
 #include <memory>

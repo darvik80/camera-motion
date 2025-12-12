@@ -1,5 +1,5 @@
 #include "motion_detector.hpp"
-#include "logging.hpp"
+#include "core/logging.hpp"
 #include <vector>
 
 MotionDetector::MotionDetector()

@@ -6,9 +6,6 @@
 #include <memory>
 #include <string>
 #include <vector>
-#include <set>
-#include <mutex>
-#include <functional>
 #include <atomic>
 
 namespace beast = boost::beast;
@@ -19,6 +16,10 @@ using tcp = net::ip::tcp;
 // Forward declarations
 class HttpRouter;
 class RecordingManager;
+class HttpClientHandler;
+class MjpegStreamer;
+class ConnectionManager;
+class FrameBroadcaster;
 
 // Forward declaration
 class MjpegServer;
@@ -68,20 +69,19 @@ private:
     std::mutex write_mutex_;
     MjpegServer* server_;
 
-    /**
-     * @brief Read HTTP request from client
-     */
-    void doRead();
-
-    /**
-     * @brief Send HTTP headers for MJPEG stream
-     */
-    void sendHeaders();
+    // New components for separation of concerns
+    std::unique_ptr<HttpClientHandler> http_handler_;
+    std::unique_ptr<MjpegStreamer> mjpeg_streamer_;
 
     /**
      * @brief Handle errors
      */
     void handleError(beast::error_code ec, const char* what);
+
+    /**
+     * @brief Handle streaming request (start MJPEG stream)
+     */
+    void handleStreamRequest(const std::string& camera_id);
 };
 
 /**
@@ -155,29 +155,20 @@ private:
     int max_clients_;
     bool is_running_;
 
-    std::set<std::shared_ptr<MjpegSession>> sessions_;
-    mutable std::mutex sessions_mutex_;
-
     std::thread server_thread_;
 
     // REST API support
     std::shared_ptr<HttpRouter> router_;
     std::shared_ptr<RecordingManager> recording_manager_;
 
+    // New components for separation of concerns
+    std::shared_ptr<ConnectionManager> connection_manager_;
+    std::shared_ptr<FrameBroadcaster> frame_broadcaster_;
+
     /**
      * @brief Accept incoming connections
      */
     void doAccept();
-
-    /**
-     * @brief Add a new session
-     */
-    void addSession(std::shared_ptr<MjpegSession> session);
-
-    /**
-     * @brief Remove inactive sessions
-     */
-    void cleanupSessions();
 
     /**
      * @brief Server main loop

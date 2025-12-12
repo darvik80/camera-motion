@@ -6,9 +6,13 @@
 #include <filesystem>
 #include <chrono>
 #include <mutex>
+#include <memory>
 #include <opencv2/opencv.hpp>
 
 namespace fs = std::filesystem;
+
+// Forward declaration
+class RecordingDatabase;
 
 /**
  * @brief Recording metadata structure
@@ -50,6 +54,11 @@ public:
      * @param recordings_dir Directory containing video recordings
      */
     explicit RecordingManager(const std::string& recordings_dir);
+
+    /**
+     * @brief Destructor
+     */
+    ~RecordingManager();
 
     /**
      * @brief Get list of recordings with optional filtering and pagination
@@ -112,9 +121,10 @@ public:
 
 private:
     std::string recordings_dir_;
-    std::vector<RecordingInfo> recordings_cache_;
+    std::unique_ptr<RecordingDatabase> database_;
+    std::vector<RecordingInfo> recordings_cache_; // Fallback cache for database failures
     std::chrono::steady_clock::time_point last_scan_;
-    mutable std::mutex cache_mutex_; // Protect access to recordings_cache_
+    mutable std::mutex cache_mutex_;
     static constexpr std::chrono::seconds CACHE_DURATION{30}; // Cache for 30 seconds
 
     /**

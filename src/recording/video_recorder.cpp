@@ -1,5 +1,5 @@
 #include "video_recorder.hpp"
-#include "logging.hpp"
+#include "core/logging.hpp"
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
