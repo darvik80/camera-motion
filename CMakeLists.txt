@@ -158,3 +158,71 @@ if(MSVC)
 else()
     target_compile_options(motion PRIVATE -Wall -Wextra -Wpedantic)
 endif()
+
+# Installation rules
+install(TARGETS motion
+    RUNTIME DESTINATION bin
+)
+
+# Install configuration file
+install(FILES config.yaml
+    DESTINATION etc/motion
+)
+
+# Install API documentation
+install(FILES docs/api-documentation.yaml
+    DESTINATION share/doc/motion
+)
+
+# CPack configuration for DEB package
+set(CPACK_GENERATOR "DEB")
+set(CPACK_PACKAGE_NAME "motion")
+set(CPACK_PACKAGE_VERSION_MAJOR "1")
+set(CPACK_PACKAGE_VERSION_MINOR "0")
+set(CPACK_PACKAGE_VERSION_PATCH "0")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Multi-camera motion detection and streaming system")
+set(CPACK_PACKAGE_DESCRIPTION "Motion detection system with support for multiple cameras,
+video recording, MJPEG streaming, and REST API for remote control and monitoring.")
+set(CPACK_PACKAGE_VENDOR "motion-system")
+set(CPACK_PACKAGE_CONTACT "ivan.kishchenko@lazada.com")
+
+# DEB-specific settings
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Ivan Kishchenko <ivan.kishchenko@lazada.com>")
+set(CPACK_DEBIAN_PACKAGE_SECTION "video")
+set(CPACK_DEBIAN_PACKAGE_PRIORITY "optional")
+
+# Automatically detect architecture for Debian package
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "amd64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "arm64")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "i686|i386")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "i386")
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "armv7")
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE "armhf")
+else()
+    # Fallback to system processor name if not recognized
+    set(CPACK_DEBIAN_PACKAGE_ARCHITECTURE ${CMAKE_SYSTEM_PROCESSOR})
+    message(WARNING "Unknown architecture: ${CMAKE_SYSTEM_PROCESSOR}, using as-is")
+endif()
+
+message(STATUS "Building DEB package for architecture: ${CPACK_DEBIAN_PACKAGE_ARCHITECTURE}")
+
+# Automatically detect dependencies
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+
+# Additional dependencies that might not be auto-detected
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "libboost-system1.74.0 | libboost-system1.81.0 | libboost-system1.83.0, \
+libboost-thread1.74.0 | libboost-thread1.81.0 | libboost-thread1.83.0, \
+libboost-log1.74.0 | libboost-log1.81.0 | libboost-log1.83.0, \
+libopencv-core4.5 | libopencv-core4.6 | libopencv-core4.8, \
+libopencv-imgproc4.5 | libopencv-imgproc4.6 | libopencv-imgproc4.8, \
+libopencv-videoio4.5 | libopencv-videoio4.6 | libopencv-videoio4.8, \
+libyaml-cpp0.7 | libyaml-cpp0.8, \
+libsqlite3-0")
+
+# DEB package filename format
+set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
+
+# Include CPack module
+include(CPack)
