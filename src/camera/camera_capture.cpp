@@ -131,11 +131,12 @@ bool CameraCapture::start() {
 
 #if defined(PLATFORM_LINUX) && defined(HAVE_LIBCAMERA)
     if (use_libcamera_ && libcamera_capture_) {
+        is_capturing_ = true;
         bool success = libcamera_capture_->start();
-        if (success) {
-            is_capturing_ = true;
-            LOG_INFO("Camera capture started with libcamera");
-        }
+         if (success) {
+             is_capturing_ = true;
+             LOG_INFO("Camera capture started with libcamera");
+         }
         return success;
     }
 #endif

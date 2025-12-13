@@ -1,7 +1,7 @@
 #ifdef PLATFORM_LINUX
 
 #include "libcamera_capture.hpp"
-#include "logging.hpp"
+#include "core/logging.hpp"
 #include <libcamera/control_ids.h>
 #include <libcamera/property_ids.h>
 #include <sys/mman.h>
@@ -89,7 +89,7 @@ bool LibCameraCapture::initialize(int camera_index, int width, int height, int f
     StreamConfiguration &stream_config = config_->at(0);
     stream_config.size.width = width_;
     stream_config.size.height = height_;
-    stream_config.pixelFormat = PixelFormat::fromString("YUV420");
+    stream_config.pixelFormat = PixelFormat::fromString("YUYV");
 
     // Validate configuration
     CameraConfiguration::Status validation = config_->validate();
@@ -144,11 +144,11 @@ bool LibCameraCapture::initialize(int camera_index, int width, int height, int f
     }
 
     // Set frame rate
-    ControlList controls;
-    int64_t frame_time = 1000000 / fps_; // microseconds
-    controls.set(controls::FrameDurationLimits, 
-                 libcamera::Span<const int64_t, 2>({frame_time, frame_time}));
-    camera_->start(&controls);
+    // ControlList controls;
+    // int64_t frame_time = 1000000 / fps_; // microseconds
+    // controls.set(controls::FrameDurationLimits,
+    //              libcamera::Span<const int64_t, 2>({frame_time, frame_time}));
+    // camera_->start(&controls);
 
     is_initialized_ = true;
     

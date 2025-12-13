@@ -54,7 +54,10 @@ find_package(Boost REQUIRED COMPONENTS system thread log log_setup)
 find_package(OpenCV REQUIRED)
 find_package(yaml-cpp REQUIRED)
 find_package(nlohmann_json REQUIRED)
-find_package(sqlite3 REQUIRED)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(SQLITE3 REQUIRED sqlite3)
+#find_package(sqlite3 REQUIRED)
 
 # Source files - organized by module
 set(SOURCES
@@ -131,9 +134,9 @@ target_link_libraries(motion PRIVATE
     Boost::log
     Boost::log_setup
     ${OpenCV_LIBS}
-    yaml-cpp::yaml-cpp
+    yaml-cpp
     nlohmann_json::nlohmann_json
-    SQLite::SQLite3
+    sqlite3
 )
 
 # Platform-specific compile definitions

@@ -1,0 +1,44 @@
+version: '3'
+services:
+  # builder for Raspberry PI Zero 2, 3, 4
+  builder_arm64v8:
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp:unconfined
+    build:
+      context: .
+      dockerfile: Dockerfile_builder
+      args:
+        UID: 1000
+        USER: builder
+        ARCH: armv8
+        IMAGE: arm64v8/debian:bullseye
+    container_name: builder_arm64v8
+    ports:
+      - "2022:22"
+    volumes:
+      - ./docker-debug-armv8/bin:/home/builder/rpi-robot/cmake-build-debug-armv8/bin
+      - ./docker-debug-armv8/etc:/home/builder/rpi-robot/cmake-build-debug-armv8/etc
+
+  # builder for Banana PI Berry
+  builder_arm32v7:
+    cap_add:
+      - SYS_PTRACE
+    security_opt:
+      - seccomp:unconfined
+    build:
+      context: .
+      dockerfile: Dockerfile_builder
+      args:
+        UID: 1000
+        USER: builder
+        ARCH: armv7
+        IMAGE: arm32v7/debian:bullseye
+        CONAN: conan-arm32v7.profile
+    container_name: builder_arm32v7
+    ports:
+      - "2023:22"
+    volumes:
+      - ./docker-debug-armv7/bin:/home/builder/rpi-robot/cmake-build-debug-armv7/bin
+      - ./docker-debug-armv7/etc:/home/builder/rpi-robot/cmake-build-debug-armv7/etc

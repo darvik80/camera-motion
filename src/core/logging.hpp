@@ -5,6 +5,7 @@
 #include <boost/log/sources/severity_logger.hpp>
 #include <boost/log/sources/record_ostream.hpp>
 #include <string>
+#include <sstream>
 
 /**
  * @brief Logging utility based on Boost.Log
