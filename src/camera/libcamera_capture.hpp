@@ -10,9 +10,12 @@
 #include <condition_variable>
 #include <queue>
 
+
+#endif // PLATFORM_LINUX
+
 /**
  * @brief LibCamera-based video capture implementation for Linux
- * 
+ *
  * This class provides camera capture functionality using libcamera,
  * which is the modern camera stack for Linux systems, especially
  * popular on Raspberry Pi and other embedded Linux platforms.
@@ -69,17 +72,16 @@ private:
      * @param stream Stream configuration
      * @return OpenCV Mat containing the frame
      */
-    cv::Mat convertToMat(const libcamera::FrameBuffer *buffer, 
-                         const libcamera::Stream *stream);
+    cv::Mat convertToMat(const libcamera::FrameBuffer *buffer);
 
     std::unique_ptr<libcamera::CameraManager> camera_manager_;
     std::shared_ptr<libcamera::Camera> camera_;
     std::unique_ptr<libcamera::CameraConfiguration> config_;
     std::unique_ptr<libcamera::FrameBufferAllocator> allocator_;
-    
+
     libcamera::Stream *stream_;
     std::map<libcamera::FrameBuffer *, std::unique_ptr<libcamera::Request>> requests_;
-    
+
     // Frame storage
     cv::Mat latest_frame_;
     std::mutex frame_mutex_;
@@ -87,15 +89,13 @@ private:
     bool frame_available_;
 
     // Configuration
-    int width_;
-    int height_;
+    unsigned int width_;
+    unsigned int height_;
     int fps_;
-    
+
     // State
     bool is_initialized_;
     bool is_capturing_;
 };
-
-#endif // PLATFORM_LINUX
 
 #endif // LIBCAMERA_CAPTURE_HPP

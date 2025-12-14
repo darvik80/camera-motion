@@ -21,12 +21,12 @@ LibCameraCapture::LibCameraCapture()
 
 LibCameraCapture::~LibCameraCapture() {
     stop();
-    
+
     if (camera_) {
         camera_->release();
         camera_.reset();
     }
-    
+
     if (camera_manager_) {
         camera_manager_->stop();
         camera_manager_.reset();
@@ -79,7 +79,7 @@ bool LibCameraCapture::initialize(int camera_index, int width, int height, int f
     }
 
     // Generate camera configuration
-    config_ = camera_->generateConfiguration({StreamRole::VideoRecording});
+    config_ = camera_->generateConfiguration({StreamRole::Viewfinder});
     if (!config_) {
         LOG_ERROR("Failed to generate camera configuration");
         return false;
@@ -87,9 +87,8 @@ bool LibCameraCapture::initialize(int camera_index, int width, int height, int f
 
     // Configure the stream
     StreamConfiguration &stream_config = config_->at(0);
-    stream_config.size.width = width_;
-    stream_config.size.height = height_;
-    stream_config.pixelFormat = PixelFormat::fromString("YUYV");
+    stream_config.size = { width_, height_ };
+    stream_config.pixelFormat = formats::YUYV;
 
     // Validate configuration
     CameraConfiguration::Status validation = config_->validate();
@@ -100,7 +99,7 @@ bool LibCameraCapture::initialize(int camera_index, int width, int height, int f
 
     if (validation == CameraConfiguration::Adjusted) {
         LOG_WARNING("Camera configuration adjusted");
-        LOG_INFO("Adjusted resolution: ", 
+        LOG_INFO("Adjusted resolution: ",
                  stream_config.size.width, "x", stream_config.size.height);
         width_ = stream_config.size.width;
         height_ = stream_config.size.height;
@@ -121,6 +120,12 @@ bool LibCameraCapture::initialize(int camera_index, int width, int height, int f
         LOG_ERROR("Failed to allocate buffers: ", ret);
         return false;
     }
+
+    LOG_INFO("Supported formats for stream:");
+    for (const auto &fmt : stream_->configuration().formats().pixelformats()) {
+        LOG_INFO("  - ", fmt.toString());
+    }
+    //
 
     LOG_INFO("Allocated ", ret, " buffers for stream");
 
@@ -151,12 +156,14 @@ bool LibCameraCapture::initialize(int camera_index, int width, int height, int f
     // camera_->start(&controls);
 
     is_initialized_ = true;
-    
+
     LOG_INFO("LibCamera initialized successfully");
     LOG_INFO("  Camera: ", camera_->id());
     LOG_INFO("  Resolution: ", width_, "x", height_);
     LOG_INFO("  FPS: ", fps_);
-    
+
+    LOG_INFO("Actual configured format: ", stream_config.pixelFormat);
+
     return true;
 }
 
@@ -193,7 +200,7 @@ bool LibCameraCapture::start() {
 
     is_capturing_ = true;
     LOG_INFO("LibCamera capture started");
-    
+
     return true;
 }
 
@@ -214,7 +221,7 @@ void LibCameraCapture::stop() {
 
 bool LibCameraCapture::getLatestFrame(cv::Mat& frame) {
     std::unique_lock<std::mutex> lock(frame_mutex_);
-    
+
     if (!frame_available_ || latest_frame_.empty()) {
         return false;
     }
@@ -230,10 +237,10 @@ void LibCameraCapture::requestComplete(Request *request) {
 
     // Get the buffer
     FrameBuffer *buffer = request->buffers().begin()->second;
-    
+
     // Convert to OpenCV Mat
-    cv::Mat frame = convertToMat(buffer, stream_);
-    
+    cv::Mat frame = convertToMat(buffer);
+
     if (!frame.empty()) {
         std::lock_guard<std::mutex> lock(frame_mutex_);
         latest_frame_ = frame;
@@ -247,32 +254,49 @@ void LibCameraCapture::requestComplete(Request *request) {
     }
 }
 
-cv::Mat LibCameraCapture::convertToMat(const FrameBuffer *buffer, const Stream *stream) {
-    const FrameBuffer::Plane &plane = buffer->planes()[0];
-    
-    // Map the buffer
-    void *mem = mmap(nullptr, plane.length, PROT_READ, MAP_SHARED, plane.fd.get(), 0);
-    if (mem == MAP_FAILED) {
-        LOG_ERROR("Failed to map buffer");
+cv::Mat LibCameraCapture::convertToMat(const FrameBuffer *buffer) {
+    const auto &planes = buffer->planes();
+
+    if (planes.empty()) {
+        LOG_ERROR("No planes in buffer");
         return cv::Mat();
     }
 
-    // Get stream configuration
-    const StreamConfiguration &cfg = stream->configuration();
-    
-    // Create Mat for YUV420 data
-    cv::Mat yuv(cfg.size.height * 3 / 2, cfg.size.width, CV_8UC1, mem);
-    
-    // Convert YUV420 to BGR
+    // YUYV обычно в одной плоскости
+    const FrameBuffer::Plane &plane = planes[0];
+
+    // Map the buffer
+    void *mem = mmap(nullptr, plane.length, PROT_READ, MAP_SHARED,
+                    plane.fd.get(), plane.offset);
+    if (mem == MAP_FAILED) {
+        LOG_ERROR("Failed to map YUYV buffer");
+        return cv::Mat();
+    }
+
+    // Проверяем размер данных
+    // YUYV: 2 байта на пиксель (Y0 U0 Y1 V0 Y2 U1 Y3 V1 ...)
+    size_t expectedSize = static_cast<size_t>(width_ * height_ * 2);
+
+    if (plane.length < expectedSize) {
+        LOG_WARNING("YUYV buffer smaller than expected: "
+                 , plane.length, " < ", expectedSize);
+        // Можно продолжить с меньшим размером, но будем осторожны
+    }
+
+    // Создаем cv::Mat для YUYV данных
+    // CV_8UC2: 2 байта на пиксель (Y и U/V чередуются)
+    cv::Mat yuyv(height_, width_, CV_8UC2, mem);
+
+    // Конвертируем YUYV в BGR
     cv::Mat bgr;
-    cv::cvtColor(yuv, bgr, cv::COLOR_YUV2BGR_I420);
-    
-    // Clone the frame before unmapping
+    cv::cvtColor(yuyv, bgr, cv::COLOR_YUV2BGR_YUYV);
+
+    // Клонируем результат перед unmapping
     cv::Mat result = bgr.clone();
-    
+
     // Unmap the buffer
     munmap(mem, plane.length);
-    
+
     return result;
 }
 
