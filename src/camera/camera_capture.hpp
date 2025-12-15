@@ -38,9 +38,10 @@ public:
      * @param width Frame width
      * @param height Frame height
      * @param fps Frames per second
+     * @param format Pixel format (only for libcamera, default: AUTO)
      * @return true if initialized successfully
      */
-    bool initialize(int device_id, int width, int height, int fps);
+    bool initialize(int device_id, int width, int height, int fps, int format = 0);
 
     /**
      * @brief Start capturing frames

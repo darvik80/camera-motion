@@ -10,8 +10,18 @@
 #include <condition_variable>
 #include <queue>
 
-
 #endif // PLATFORM_LINUX
+
+/**
+ * @brief Supported pixel formats for camera capture
+ */
+enum class CameraPixelFormat {
+    YUYV,      // YUV 4:2:2 packed format
+    MJPEG,     // Motion JPEG compressed format
+    RGB888,    // RGB 24-bit format
+    YUV420,    // YUV 4:2:0 planar format
+    AUTO       // Automatically select best available format
+};
 
 /**
  * @brief LibCamera-based video capture implementation for Linux
@@ -31,9 +41,11 @@ public:
      * @param width Desired frame width
      * @param height Desired frame height
      * @param fps Desired frames per second
+     * @param format Desired pixel format (default: AUTO)
      * @return true if initialization successful, false otherwise
      */
-    bool initialize(int camera_index, int width, int height, int fps);
+    bool initialize(int camera_index, int width, int height, int fps,
+                    CameraPixelFormat format = CameraPixelFormat::AUTO);
 
     /**
      * @brief Start capturing frames
@@ -54,10 +66,23 @@ public:
     bool getLatestFrame(cv::Mat& frame);
 
     /**
+     * @brief Get the latest JPEG-encoded frame data (only available when using MJPEG format)
+     * @param jpeg_data Output parameter for the JPEG data
+     * @return true if JPEG data is available, false otherwise
+     */
+    bool getLatestJpegData(std::vector<uint8_t>& jpeg_data);
+
+    /**
      * @brief Check if capture is active
      * @return true if capturing, false otherwise
      */
     bool isCapturing() const { return is_capturing_; }
+
+    /**
+     * @brief Get the current pixel format being used
+     * @return Current pixel format
+     */
+    CameraPixelFormat getPixelFormat() const { return pixel_format_; }
 
 private:
     /**
@@ -84,14 +109,18 @@ private:
 
     // Frame storage
     cv::Mat latest_frame_;
+    std::vector<uint8_t> latest_jpeg_data_;  // For MJPEG optimization
     std::mutex frame_mutex_;
     std::condition_variable frame_cv_;
     bool frame_available_;
+    bool jpeg_data_available_;
 
     // Configuration
     unsigned int width_;
     unsigned int height_;
     int fps_;
+    CameraPixelFormat pixel_format_;
+    libcamera::PixelFormat libcamera_format_;
 
     // State
     bool is_initialized_;

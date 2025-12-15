@@ -19,7 +19,7 @@ CameraCapture::~CameraCapture() {
     stop();
 }
 
-bool CameraCapture::initialize(int device_id, int width, int height, int fps) {
+bool CameraCapture::initialize(int device_id, int width, int height, int fps, int format) {
     if (is_initialized_) {
         LOG_ERROR("Camera already initialized");
         return false;
@@ -31,7 +31,9 @@ bool CameraCapture::initialize(int device_id, int width, int height, int fps) {
     // Try libcamera first on Linux if available
     if (use_libcamera_ && libcamera_capture_) {
         LOG_INFO("Attempting to use libcamera backend");
-        if (libcamera_capture_->initialize(device_id, width, height, fps)) {
+        // Cast format to CameraPixelFormat (0 = AUTO by default)
+        CameraPixelFormat pixel_format = static_cast<CameraPixelFormat>(format);
+        if (libcamera_capture_->initialize(device_id, width, height, fps, pixel_format)) {
             is_initialized_ = true;
             LOG_INFO("Successfully initialized with libcamera");
             return true;

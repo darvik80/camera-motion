@@ -12,9 +12,11 @@ using namespace libcamera;
 LibCameraCapture::LibCameraCapture()
     : stream_(nullptr),
       frame_available_(false),
+      jpeg_data_available_(false),
       width_(640),
       height_(480),
       fps_(30),
+      pixel_format_(CameraPixelFormat::AUTO),
       is_initialized_(false),
       is_capturing_(false) {
 }
@@ -33,7 +35,8 @@ LibCameraCapture::~LibCameraCapture() {
     }
 }
 
-bool LibCameraCapture::initialize(int camera_index, int width, int height, int fps) {
+bool LibCameraCapture::initialize(int camera_index, int width, int height, int fps,
+                                   CameraPixelFormat format) {
     if (is_initialized_) {
         LOG_ERROR("LibCamera already initialized");
         return false;
@@ -42,6 +45,7 @@ bool LibCameraCapture::initialize(int camera_index, int width, int height, int f
     width_ = width;
     height_ = height;
     fps_ = fps;
+    pixel_format_ = format;
 
     // Initialize camera manager
     camera_manager_ = std::make_unique<CameraManager>();
@@ -88,7 +92,104 @@ bool LibCameraCapture::initialize(int camera_index, int width, int height, int f
     // Configure the stream
     StreamConfiguration &stream_config = config_->at(0);
     stream_config.size = { width_, height_ };
-    stream_config.pixelFormat = formats::YUYV;
+
+    // Select pixel format based on preference and camera support
+    const auto& supportedFormats = stream_config.formats().pixelformats();
+
+    // Helper lambda to check if format is supported
+    auto isFormatSupported = [&supportedFormats](const PixelFormat& fmt) {
+        return std::find(supportedFormats.begin(), supportedFormats.end(), fmt) != supportedFormats.end();
+    };
+
+    // Select format based on user preference
+    bool formatSelected = false;
+
+    switch (pixel_format_) {
+        case CameraPixelFormat::MJPEG:
+            if (isFormatSupported(formats::MJPEG)) {
+                stream_config.pixelFormat = formats::MJPEG;
+                libcamera_format_ = formats::MJPEG;
+                formatSelected = true;
+                LOG_INFO("Selected MJPEG format");
+            }
+            break;
+
+        case CameraPixelFormat::YUYV:
+            if (isFormatSupported(formats::YUYV)) {
+                stream_config.pixelFormat = formats::YUYV;
+                libcamera_format_ = formats::YUYV;
+                formatSelected = true;
+                LOG_INFO("Selected YUYV format");
+            }
+            break;
+
+        case CameraPixelFormat::RGB888:
+            if (isFormatSupported(formats::RGB888)) {
+                stream_config.pixelFormat = formats::RGB888;
+                libcamera_format_ = formats::RGB888;
+                formatSelected = true;
+                LOG_INFO("Selected RGB888 format");
+            } else if (isFormatSupported(formats::BGR888)) {
+                stream_config.pixelFormat = formats::BGR888;
+                libcamera_format_ = formats::BGR888;
+                formatSelected = true;
+                LOG_INFO("Selected BGR888 format (alternative to RGB888)");
+            }
+            break;
+
+        case CameraPixelFormat::YUV420:
+            if (isFormatSupported(formats::YUV420)) {
+                stream_config.pixelFormat = formats::YUV420;
+                libcamera_format_ = formats::YUV420;
+                formatSelected = true;
+                LOG_INFO("Selected YUV420 format");
+            }
+            break;
+
+        case CameraPixelFormat::AUTO:
+            // Try formats in order of preference: MJPEG (efficient) -> YUYV -> RGB -> YUV420
+            if (isFormatSupported(formats::MJPEG)) {
+                stream_config.pixelFormat = formats::MJPEG;
+                libcamera_format_ = formats::MJPEG;
+                pixel_format_ = CameraPixelFormat::MJPEG;
+                LOG_INFO("Auto-selected MJPEG format");
+            } else if (isFormatSupported(formats::YUYV)) {
+                stream_config.pixelFormat = formats::YUYV;
+                libcamera_format_ = formats::YUYV;
+                pixel_format_ = CameraPixelFormat::YUYV;
+                LOG_INFO("Auto-selected YUYV format");
+            } else if (isFormatSupported(formats::RGB888)) {
+                stream_config.pixelFormat = formats::RGB888;
+                libcamera_format_ = formats::RGB888;
+                pixel_format_ = CameraPixelFormat::RGB888;
+                LOG_INFO("Auto-selected RGB888 format");
+            } else if (isFormatSupported(formats::YUV420)) {
+                stream_config.pixelFormat = formats::YUV420;
+                libcamera_format_ = formats::YUV420;
+                pixel_format_ = CameraPixelFormat::YUV420;
+                LOG_INFO("Auto-selected YUV420 format");
+            }
+            formatSelected = true;
+            break;
+    }
+
+    // Fallback to YUYV if requested format not available
+    if (!formatSelected) {
+        LOG_WARNING("Requested format not supported, falling back to YUYV");
+        if (isFormatSupported(formats::YUYV)) {
+            stream_config.pixelFormat = formats::YUYV;
+            libcamera_format_ = formats::YUYV;
+            pixel_format_ = CameraPixelFormat::YUYV;
+        } else if (!supportedFormats.empty()) {
+            // Use first available format as last resort
+            stream_config.pixelFormat = supportedFormats[0];
+            libcamera_format_ = supportedFormats[0];
+            LOG_WARNING("Using first available format: ", supportedFormats[0].toString());
+        } else {
+            LOG_ERROR("No supported formats found");
+            return false;
+        }
+    }
 
     // Validate configuration
     CameraConfiguration::Status validation = config_->validate();
@@ -230,6 +331,17 @@ bool LibCameraCapture::getLatestFrame(cv::Mat& frame) {
     return true;
 }
 
+bool LibCameraCapture::getLatestJpegData(std::vector<uint8_t>& jpeg_data) {
+    std::unique_lock<std::mutex> lock(frame_mutex_);
+
+    if (!jpeg_data_available_ || latest_jpeg_data_.empty()) {
+        return false;
+    }
+
+    jpeg_data = latest_jpeg_data_;
+    return true;
+}
+
 void LibCameraCapture::requestComplete(Request *request) {
     if (request->status() == Request::RequestCancelled) {
         return;
@@ -237,6 +349,30 @@ void LibCameraCapture::requestComplete(Request *request) {
 
     // Get the buffer
     FrameBuffer *buffer = request->buffers().begin()->second;
+
+    // For MJPEG format, extract raw JPEG data for optimization
+    if (pixel_format_ == CameraPixelFormat::MJPEG) {
+        const auto &planes = buffer->planes();
+        if (!planes.empty()) {
+            const FrameBuffer::Plane &plane = planes[0];
+
+            // Map the buffer to get JPEG data
+            void *mem = mmap(nullptr, plane.length, PROT_READ, MAP_SHARED,
+                           plane.fd.get(), plane.offset);
+            if (mem != MAP_FAILED) {
+                std::lock_guard<std::mutex> lock(frame_mutex_);
+
+                // Store raw JPEG data
+                latest_jpeg_data_.assign(
+                    static_cast<uint8_t*>(mem),
+                    static_cast<uint8_t*>(mem) + plane.length
+                );
+                jpeg_data_available_ = true;
+
+                munmap(mem, plane.length);
+            }
+        }
+    }
 
     // Convert to OpenCV Mat
     cv::Mat frame = convertToMat(buffer);
@@ -262,37 +398,94 @@ cv::Mat LibCameraCapture::convertToMat(const FrameBuffer *buffer) {
         return cv::Mat();
     }
 
-    // YUYV обычно в одной плоскости
     const FrameBuffer::Plane &plane = planes[0];
 
     // Map the buffer
     void *mem = mmap(nullptr, plane.length, PROT_READ, MAP_SHARED,
                     plane.fd.get(), plane.offset);
     if (mem == MAP_FAILED) {
-        LOG_ERROR("Failed to map YUYV buffer");
+        LOG_ERROR("Failed to map buffer");
         return cv::Mat();
     }
 
-    // Проверяем размер данных
-    // YUYV: 2 байта на пиксель (Y0 U0 Y1 V0 Y2 U1 Y3 V1 ...)
-    size_t expectedSize = static_cast<size_t>(width_ * height_ * 2);
+    cv::Mat result;
 
-    if (plane.length < expectedSize) {
-        LOG_WARNING("YUYV buffer smaller than expected: "
-                 , plane.length, " < ", expectedSize);
-        // Можно продолжить с меньшим размером, но будем осторожны
+    // Handle different pixel formats
+    switch (pixel_format_) {
+        case CameraPixelFormat::MJPEG: {
+            // Decode JPEG data
+            std::vector<uint8_t> jpeg_data(
+                static_cast<uint8_t*>(mem),
+                static_cast<uint8_t*>(mem) + plane.length
+            );
+            result = cv::imdecode(jpeg_data, cv::IMREAD_COLOR);
+            if (result.empty()) {
+                LOG_ERROR("Failed to decode MJPEG frame");
+            }
+            break;
+        }
+
+        case CameraPixelFormat::YUYV: {
+            // Check expected size for YUYV: 2 bytes per pixel
+            size_t expectedSize = static_cast<size_t>(width_ * height_ * 2);
+            if (plane.length < expectedSize) {
+                LOG_WARNING("YUYV buffer smaller than expected: ",
+                         plane.length, " < ", expectedSize);
+            }
+
+            // Create cv::Mat for YUYV data (CV_8UC2: 2 bytes per pixel)
+            cv::Mat yuyv(height_, width_, CV_8UC2, mem);
+
+            // Convert YUYV to BGR
+            cv::Mat bgr;
+            cv::cvtColor(yuyv, bgr, cv::COLOR_YUV2BGR_YUYV);
+            result = bgr.clone();
+            break;
+        }
+
+        case CameraPixelFormat::RGB888: {
+            // RGB888: 3 bytes per pixel
+            size_t expectedSize = static_cast<size_t>(width_ * height_ * 3);
+            if (plane.length < expectedSize) {
+                LOG_WARNING("RGB888 buffer smaller than expected: ",
+                         plane.length, " < ", expectedSize);
+            }
+
+            cv::Mat rgb(height_, width_, CV_8UC3, mem);
+
+            // Check if we have RGB or BGR based on libcamera format
+            if (libcamera_format_ == formats::RGB888) {
+                // Convert RGB to BGR (OpenCV uses BGR)
+                cv::Mat bgr;
+                cv::cvtColor(rgb, bgr, cv::COLOR_RGB2BGR);
+                result = bgr.clone();
+            } else {
+                // Already BGR888
+                result = rgb.clone();
+            }
+            break;
+        }
+
+        case CameraPixelFormat::YUV420: {
+            // YUV420: 1.5 bytes per pixel (Y plane + U/V planes)
+            size_t expectedSize = static_cast<size_t>(width_ * height_ * 3 / 2);
+            if (plane.length < expectedSize) {
+                LOG_WARNING("YUV420 buffer smaller than expected: ",
+                         plane.length, " < ", expectedSize);
+            }
+
+            // Create YUV420 image and convert to BGR
+            cv::Mat yuv420(height_ * 3 / 2, width_, CV_8UC1, mem);
+            cv::Mat bgr;
+            cv::cvtColor(yuv420, bgr, cv::COLOR_YUV2BGR_I420);
+            result = bgr.clone();
+            break;
+        }
+
+        default:
+            LOG_ERROR("Unsupported pixel format for conversion");
+            break;
     }
-
-    // Создаем cv::Mat для YUYV данных
-    // CV_8UC2: 2 байта на пиксель (Y и U/V чередуются)
-    cv::Mat yuyv(height_, width_, CV_8UC2, mem);
-
-    // Конвертируем YUYV в BGR
-    cv::Mat bgr;
-    cv::cvtColor(yuyv, bgr, cv::COLOR_YUV2BGR_YUYV);
-
-    // Клонируем результат перед unmapping
-    cv::Mat result = bgr.clone();
 
     // Unmap the buffer
     munmap(mem, plane.length);

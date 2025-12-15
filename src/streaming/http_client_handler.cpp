@@ -42,16 +42,40 @@ void HttpClientHandler::handleRequest(
             // Parse URL
             std::string target = std::string(req->target());
 
+            // Split path and query string
+            std::string path = target;
+            std::string query;
+            size_t query_pos = target.find('?');
+            if (query_pos != std::string::npos) {
+                path = target.substr(0, query_pos);
+                query = target.substr(query_pos + 1);
+            }
+
             // Check if this is an API request
-            if (target.find("/api/") == 0) {
+            if (path.find("/api/") == 0) {
                 handleApiRequest(*req, error_callback);
-            } else if (target == "/" || target == "/stream") {
-                // Use default camera
-                stream_callback("default");
-            } else if (target.find("/stream/") == 0) {
+            } else if (path == "/" || path == "/stream") {
+                // Parse camera parameter from query string
+                std::string camera_id = "default";
+                if (!query.empty()) {
+                    // Simple query parameter parsing for "camera=xxx"
+                    size_t camera_pos = query.find("camera=");
+                    if (camera_pos != std::string::npos) {
+                        size_t start = camera_pos + 7; // length of "camera="
+                        size_t end = query.find('&', start);
+                        if (end != std::string::npos) {
+                            camera_id = query.substr(start, end - start);
+                        } else {
+                            camera_id = query.substr(start);
+                        }
+                        LOG_INFO("Client requested camera from query: ", camera_id);
+                    }
+                }
+                stream_callback(camera_id);
+            } else if (path.find("/stream/") == 0) {
                 // Extract camera_id from path /stream/{camera_id}
-                std::string camera_id = target.substr(8); // Skip "/stream/"
-                LOG_INFO("Client requested camera: ", camera_id);
+                std::string camera_id = path.substr(8); // Skip "/stream/"
+                LOG_INFO("Client requested camera from path: ", camera_id);
                 stream_callback(camera_id);
             } else {
                 // Send 404 for unknown paths

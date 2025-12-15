@@ -23,6 +23,9 @@ public:
         int width;
         int height;
         int fps;
+        int format;  // Pixel format for libcamera (0 = AUTO, 1 = YUYV, 2 = MJPEG, etc.)
+
+        CameraConfig() : device_id(0), width(640), height(480), fps(30), format(0) {}
     };
 
     MultiCameraManager() = default;

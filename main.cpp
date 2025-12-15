@@ -5,6 +5,7 @@
 #include <chrono>
 #include "core/config_manager.hpp"
 #include "camera/camera_capture.hpp"
+#include "camera/multi_camera_manager.hpp"
 #include "streaming/mjpeg_server.hpp"
 #include "motion/motion_detector.hpp"
 #include "recording/video_recorder.hpp"
@@ -58,27 +59,36 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // For now, use the first camera
-    const auto& camera_config = camera_configs[0];
+    // Initialize multi-camera manager
+    std::cout << "\nInitializing cameras..." << std::endl;
+    MultiCameraManager camera_manager;
 
-    // Initialize camera
-    std::cout << "\nInitializing camera..." << std::endl;
-    CameraCapture camera;
-    if (!camera.initialize(
-        camera_config.device_id,
-        camera_config.width,
-        camera_config.height,
-        camera_config.fps
-    )) {
-        std::cerr << "Failed to initialize camera" << std::endl;
+    // Add all cameras from configuration
+    for (const auto& cam_config : camera_configs) {
+        MultiCameraManager::CameraConfig config;
+        config.id = cam_config.id;
+        config.device_id = cam_config.device_id;
+        config.width = cam_config.width;
+        config.height = cam_config.height;
+        config.fps = cam_config.fps;
+        config.format = 0;  // 0 = AUTO format
+
+        if (!camera_manager.addCamera(config)) {
+            std::cerr << "Failed to add camera: " << cam_config.id << std::endl;
+            // Continue with other cameras instead of exiting
+        } else {
+            std::cout << "Camera '" << cam_config.id << "' added successfully" << std::endl;
+        }
+    }
+
+    // Check if at least one camera was added
+    if (camera_manager.getCameraCount() == 0) {
+        std::cerr << "No cameras were successfully initialized" << std::endl;
         return 1;
     }
 
-    // Start camera capture
-    if (!camera.start()) {
-        std::cerr << "Failed to start camera capture" << std::endl;
-        return 1;
-    }
+    // Start all cameras
+    camera_manager.startAll();
 
     // Initialize motion detector if enabled
     std::unique_ptr<MotionDetector> motion_detector;
@@ -111,11 +121,13 @@ int main(int argc, char* argv[]) {
         rec_config.post_motion_buffer_seconds = recording_config.post_motion_buffer_seconds;
         rec_config.filename_prefix = recording_config.filename_prefix;
 
+        // Use first camera's settings for video recorder
+        const auto& first_cam_config = camera_configs[0];
         if (!video_recorder->initialize(
             rec_config,
-            camera_config.width,
-            camera_config.height,
-            camera_config.fps
+            first_cam_config.width,
+            first_cam_config.height,
+            first_cam_config.fps
         )) {
             std::cerr << "Failed to initialize video recorder" << std::endl;
             return 1;
@@ -165,13 +177,16 @@ int main(int argc, char* argv[]) {
 
     if (!server.start()) {
         std::cerr << "Failed to start MJPEG server" << std::endl;
-        camera.stop();
+        camera_manager.stopAll();
         return 1;
     }
 
     std::cout << "\nServer is running!" << std::endl;
-    std::cout << "Stream URL: http://" << server_config.address
-              << ":" << server_config.port << "/stream" << std::endl;
+    std::cout << "Cameras active: " << camera_manager.getCameraCount() << std::endl;
+    for (const auto& cam_id : camera_manager.getCameraList()) {
+        std::cout << "  - Camera: " << cam_id << " -> http://" << server_config.address
+                  << ":" << server_config.port << "/stream?camera=" << cam_id << std::endl;
+    }
     std::cout << "REST API URL: http://" << server_config.address
               << ":" << server_config.port << "/api/" << std::endl;
     if (motion_config.enabled) {
@@ -185,35 +200,38 @@ int main(int argc, char* argv[]) {
 
     // Main streaming loop
     cv::Mat frame;
-    int frame_count = 0;
+    std::map<std::string, int> frame_counts;
     int motion_count = 0;
     auto last_status_time = std::chrono::steady_clock::now();
 
     while (running) {
-        // Get latest frame from camera
-        if (camera.getLatestFrame(frame)) {
-            bool has_motion = false;
+        // Process each camera
+        for (const auto& camera_id : camera_manager.getCameraList()) {
+            // Get latest frame from camera
+            if (camera_manager.getLatestFrame(camera_id, frame)) {
+                bool has_motion = false;
 
-            // Process frame through motion detector if enabled
-            if (motion_detector) {
-                has_motion = motion_detector->processFrame(frame);
-                if (has_motion) {
-                    motion_count++;
+                // Process frame through motion detector if enabled (only for first camera for now)
+                if (motion_detector && camera_id == camera_manager.getDefaultCameraId()) {
+                    has_motion = motion_detector->processFrame(frame);
+                    if (has_motion) {
+                        motion_count++;
+                    }
+
+                    // Process frame through video recorder if enabled
+                    if (video_recorder) {
+                        video_recorder->processFrame(frame, has_motion);
+                    }
                 }
-            }
 
-            // Process frame through video recorder if enabled
-            if (video_recorder) {
-                video_recorder->processFrame(frame, has_motion);
-            }
+                // Encode frame to JPEG
+                auto jpeg_data = camera_manager.encodeToJpeg(camera_id, frame, stream_config.jpeg_quality);
 
-            // Encode frame to JPEG
-            auto jpeg_data = camera.encodeToJpeg(frame, stream_config.jpeg_quality);
-
-            if (!jpeg_data.empty()) {
-                // Broadcast frame to all connected clients
-                server.broadcastFrame(camera_config.id, jpeg_data);
-                frame_count++;
+                if (!jpeg_data.empty()) {
+                    // Broadcast frame to all connected clients for this camera
+                    server.broadcastFrame(camera_id, jpeg_data);
+                    frame_counts[camera_id]++;
+                }
             }
         }
 
@@ -224,7 +242,13 @@ int main(int argc, char* argv[]) {
         ).count();
 
         if (elapsed >= 5) {
-            std::cout << "Status: " << frame_count << " frames sent, "
+            std::cout << "Status: ";
+            int total_frames = 0;
+            for (const auto& [cam_id, count] : frame_counts) {
+                std::cout << cam_id << ":" << count << " ";
+                total_frames += count;
+            }
+            std::cout << "(" << total_frames << " total), "
                       << server.getClientCount() << " client(s) connected";
 
             if (motion_detector) {
@@ -240,7 +264,7 @@ int main(int argc, char* argv[]) {
 
             std::cout << std::endl;
 
-            frame_count = 0;
+            frame_counts.clear();
             motion_count = 0;
             last_status_time = now;
         }
@@ -258,7 +282,7 @@ int main(int argc, char* argv[]) {
     }
 
     server.stop();
-    camera.stop();
+    camera_manager.stopAll();
 
     std::cout << "Server stopped successfully" << std::endl;
     return 0;

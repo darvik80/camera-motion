@@ -14,7 +14,7 @@ bool MultiCameraManager::addCamera(const CameraConfig& config) {
     }
 
     auto camera = std::make_unique<CameraCapture>();
-    if (!camera->initialize(config.device_id, config.width, config.height, config.fps)) {
+    if (!camera->initialize(config.device_id, config.width, config.height, config.fps, config.format)) {
         LOG_ERROR("Failed to initialize camera '", config.id, "' with device_id ", config.device_id);
         return false;
     }
